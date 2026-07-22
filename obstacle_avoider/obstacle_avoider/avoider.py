@@ -15,6 +15,11 @@ class Avoider(Node):
         self.avoiding = False        # hysteresis flag: are we currently dodging?
         self.spiral_param = 1.0      # current angular.z for the spiral (shrinks over time)
 
+        # Holds the most recently computed command; published on a fixed timer
+        # so /cmd_vel keeps getting fresh messages regardless of /scan's rate
+        # (Gazebo's diff-drive plugin can zero velocities if commands go stale).
+        self.current_twist = Twist()
+
         # --- Publisher ---
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
 
@@ -28,11 +33,19 @@ class Avoider(Node):
             SetBool, '/toggle_robot', self.toggle_callback
         )
 
+        # --- Publish timer: fires independently of /scan, keeps cmd_vel fresh ---
+        self.publish_timer = self.create_timer(0.05, self.publish_twist)  # 20 Hz
+
         self.get_logger().info('Avoider node started, robot is OFF')
+
+    def publish_twist(self):
+        self.cmd_pub.publish(self.current_twist)
 
     def toggle_callback(self, request, response):
         self.is_active = request.data
         self.avoiding = False
+        if not self.is_active:
+            self.current_twist = Twist()  # zero out immediately on turning off
         response.success = True
         response.message = f'Robot is now {"ON" if self.is_active else "OFF"}'
         return response
@@ -40,9 +53,9 @@ class Avoider(Node):
     def scan_callback(self, msg):
         twist = Twist()
 
-        # OFF -> publish zero velocity and stop here
+        # OFF -> keep command at zero, nothing else to compute
         if not self.is_active:
-            self.cmd_pub.publish(twist)
+            self.current_twist = twist
             return
 
         # --- Front sector detection ---
@@ -73,7 +86,7 @@ class Avoider(Node):
             self.avoiding = True
             twist.linear.x = 0.0
             twist.angular.z = 0.6 if left > right else -0.6
-            self.cmd_pub.publish(twist)
+            self.current_twist = twist
             return
 
         # --- Normal front-based hysteresis logic ---
@@ -94,7 +107,7 @@ class Avoider(Node):
                 twist.angular.z = self.spiral_param
                 self.spiral_param = max(0.15, self.spiral_param - 0.005)
 
-        self.cmd_pub.publish(twist)
+        self.current_twist = twist
 
 
 def main(args=None):
